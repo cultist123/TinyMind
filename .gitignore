@@ -17,3 +17,4 @@ dataset/*.jsonl
 *.pth
 checkpoints/
 out/
+.DS_Store

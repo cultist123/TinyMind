@@ -112,7 +112,7 @@ TinyMind/
 │   └── trainer_utils.py     # 初始化、学习率、检查点与分布式工具
 ├── torch_methods/          # PyTorch 基础操作练习
 ├── src/
-│   └── minimind/
+│   └── tinymind/
 │       └── __init__.py
 ├── eval.py                 # 权重加载与文本生成
 ├── main.py
