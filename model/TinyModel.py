@@ -154,13 +154,10 @@ class Attention(nn.Module):
         )
     #进行attention计算,q@k^T/sqrt(d)
         if self.flash and seq_len > 1 and (attention_mask is None or torch.all(attention_mask==1)):
-            attn_mask=(
-                None
-                if attention_mask is None 
-                else attention_mask.view(bsz, 1, 1, -1).expand(bsz, self.n_local_heads, seq_len, -1).bool()
-            )
+            #进入这个分支时attention_mask要么是None要么全为1(没有PAD),只需要因果掩码
+            #！修正：原来全1时也会传attn_mask,和is_causal=True同时传给SDPA会直接报错
             output = F.scaled_dot_product_attention(
-                xq, xk, xv, attn_mask=attn_mask, dropout_p=self.dropout if self.training else 0.0, is_causal=True
+                xq, xk, xv, attn_mask=None, dropout_p=self.dropout if self.training else 0.0, is_causal=True
             )
         else:
             scores = (xq@xk.transpose(-2,-1)) / math.sqrt(self.head_dim)
@@ -199,8 +196,123 @@ class FeedForward(nn.Module):
         self.dropout = nn.Dropout(args.dropout)
     #激活函数
         self.act_fn = ACT2FN[args.hidden_act]
-    def forward(self, x):  
+    def forward(self, x):
         return self.dropout(self.down_proj(self.up_proj(x) * self.act_fn(self.gate_proj(x))))
+
+
+#MoE门控(路由器):给每个token挑top-k个专家,并计算负载均衡辅助损失
+class MoEGate(nn.Module):
+    def __init__(self, config: TinyMindConfig):
+        super().__init__()
+        self.top_k = config.num_experts_per_tok
+        self.n_routed_experts = config.n_routed_experts
+        self.scoring_func = config.scoring_func
+        self.alpha = config.aux_loss_alpha
+        self.seq_aux = config.seq_aux
+        self.norm_topk_prob = config.norm_topk_prob
+        #路由权重:每个专家一行,token和它做内积得到打分
+        self.weight = nn.Parameter(torch.empty(self.n_routed_experts, config.hidden_size))
+        nn.init.kaiming_uniform_(self.weight, a=math.sqrt(5))
+
+    def forward(self, hidden_states):
+        bsz, seq_len, h = hidden_states.shape
+        hidden_states = hidden_states.view(-1, h)
+        #[bsz*seq_len, n_routed_experts]
+        logits = F.linear(hidden_states, self.weight)
+        if self.scoring_func == "softmax":
+            scores = logits.softmax(dim=-1)
+        else:
+            raise NotImplementedError(f"不支持的MoE打分函数: {self.scoring_func}")
+
+        #每个token选分数最高的top_k个专家
+        topk_weight, topk_idx = torch.topk(scores, k=self.top_k, dim=-1, sorted=False)
+        #选出来的k个权重重新归一化,和为1
+        if self.top_k > 1 and self.norm_topk_prob:
+            topk_weight = topk_weight / (topk_weight.sum(dim=-1, keepdim=True) + 1e-20)
+
+        #负载均衡辅助损失:防止所有token都挤到少数几个专家上
+        #aux = alpha * sum_i(f_i * P_i), f_i=专家i实际分到的token比例(乘以专家数), P_i=专家i的平均路由概率
+        if self.training and self.alpha > 0.0:
+            idx_for_aux = topk_idx.view(bsz, -1)
+            if self.seq_aux:
+                #按序列分别统计,再对batch求平均
+                scores_for_seq_aux = scores.view(bsz, seq_len, -1)
+                ce = torch.zeros(bsz, self.n_routed_experts, device=hidden_states.device)
+                ce.scatter_add_(
+                    1, idx_for_aux,
+                    torch.ones(bsz, seq_len * self.top_k, device=hidden_states.device),
+                ).div_(seq_len * self.top_k / self.n_routed_experts)
+                aux_loss = (ce * scores_for_seq_aux.mean(dim=1)).sum(dim=1).mean() * self.alpha
+            else:
+                #整个batch一起统计
+                mask_ce = F.one_hot(idx_for_aux.view(-1), num_classes=self.n_routed_experts)
+                fi = mask_ce.float().mean(0) * self.n_routed_experts
+                Pi = scores.mean(0)
+                aux_loss = (Pi * fi).sum() * self.alpha
+        else:
+            aux_loss = scores.new_zeros(())
+        return topk_idx, topk_weight, aux_loss
+
+
+#MoE前馈层:n_routed_experts个路由专家(每个token只走top_k个) + n_shared_experts个共享专家(所有token都走)
+class MOEFeedForward(nn.Module):
+    def __init__(self, config: TinyMindConfig):
+        super().__init__()
+        self.config = config
+        self.top_k = config.num_experts_per_tok
+        self.experts = nn.ModuleList(
+            [FeedForward(config) for _ in range(config.n_routed_experts)]
+        )
+        self.gate = MoEGate(config)
+        if config.n_shared_experts > 0:
+            self.shared_experts = nn.ModuleList(
+                [FeedForward(config) for _ in range(config.n_shared_experts)]
+            )
+        self.aux_loss = None
+
+    def forward(self, x):
+        identity = x
+        orig_shape = x.shape
+        topk_idx, topk_weight, aux_loss = self.gate(x)
+        x = x.view(-1, x.shape[-1])
+        flat_topk_idx = topk_idx.view(-1)
+        if self.training:
+            #训练:每个token复制top_k份,分别送给各自的专家
+            x = x.repeat_interleave(self.top_k, dim=0)
+            y = torch.empty_like(x)
+            for i, expert in enumerate(self.experts):
+                mask = flat_topk_idx == i
+                #即使没分到token也调用一次(空张量),保证每个专家都在计算图里,DDP不会报"参数未使用"
+                y[mask] = expert(x[mask]).to(y.dtype)
+            #按路由权重加权求和: [tokens, top_k, hidden] -> [tokens, hidden]
+            y = (y.view(*topk_weight.shape, -1) * topk_weight.unsqueeze(-1)).sum(dim=1)
+            y = y.view(*orig_shape)
+        else:
+            y = self.moe_infer(x, flat_topk_idx, topk_weight.view(-1, 1)).view(*orig_shape)
+        if self.config.n_shared_experts > 0:
+            for expert in self.shared_experts:
+                y = y + expert(identity)
+        self.aux_loss = aux_loss
+        return y
+
+    def moe_infer(self, x, flat_expert_indices, flat_expert_weights):
+        #推理:按专家编号排序,每个专家一次性处理分给它的所有token,避免复制
+        expert_cache = torch.zeros_like(x)
+        idxs = flat_expert_indices.argsort()
+        tokens_per_expert = flat_expert_indices.bincount(minlength=len(self.experts)).cpu().cumsum(0)
+        token_idxs = idxs // self.top_k
+        for i, end_idx in enumerate(tokens_per_expert.tolist()):
+            start_idx = 0 if i == 0 else tokens_per_expert[i - 1].item()
+            if start_idx == end_idx:
+                continue
+            expert = self.experts[i]
+            exp_token_idx = token_idxs[start_idx:end_idx]
+            expert_out = expert(x[exp_token_idx]).to(expert_cache.dtype)
+            expert_out = expert_out * flat_expert_weights[idxs[start_idx:end_idx]]
+            expert_cache = expert_cache.scatter_add(
+                0, exp_token_idx.view(-1, 1).repeat(1, x.shape[-1]), expert_out
+            )
+        return expert_cache
 
 #block实现
 class TinyMindBlock(nn.Module):
@@ -214,7 +326,7 @@ class TinyMindBlock(nn.Module):
         self.layer_id=layer_id
         self.input_layernorm = RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.post_attetion_layernorm = RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
-        self.mlp = FeedForward(config)
+        self.mlp = MOEFeedForward(config) if config.use_moe else FeedForward(config)
 
     def forward(self,hidden_states,position_embeddings,post_key_value=None,use_cache=False,attention_mask=None):
         residual = hidden_states
@@ -295,7 +407,13 @@ class TinyMindModel(nn.Module):
                 presents.append(present)
 
             hidden_states = self.norm(hidden_states)
-            return hidden_states, presents
+            #把每一层MoE的负载均衡损失加起来;非MoE模型为0
+            aux_loss = sum(
+                (layer.mlp.aux_loss for layer in self.layers
+                 if isinstance(layer.mlp, MOEFeedForward) and layer.mlp.aux_loss is not None),
+                hidden_states.new_zeros(()),
+            )
+            return hidden_states, presents, aux_loss
 
 #模型进行完整的封装
 class TinyMindForCausalLM(PreTrainedModel, GenerationMixin):
@@ -327,7 +445,7 @@ class TinyMindForCausalLM(PreTrainedModel, GenerationMixin):
                 labels:Optional[torch.Tensor]=None,
                 **args,
             ):
-        hidden_states, past_key_values = self.model(
+        hidden_states, past_key_values, aux_loss = self.model(
             input_ids=input_ids,
             attention_mask=attention_mask,
             past_key_values=past_key_values,
@@ -352,7 +470,7 @@ class TinyMindForCausalLM(PreTrainedModel, GenerationMixin):
             shift_labels = labels[:, 1:].contiguous()
             loss = F.cross_entropy(shift_logits.view(-1, shift_logits.size(-1)), shift_labels.view(-1), ignore_index=-100)
         self.OUT.__setitem__("loss", loss)
-        #还没有实现MoE,aux_loss为0
-        self.OUT.__setitem__("aux_loss", torch.zeros((), device=logits.device))
+        #MoE负载均衡辅助损失(非MoE模型为0),训练脚本里会加到总loss上
+        self.OUT.__setitem__("aux_loss", aux_loss)
         return self.OUT
 

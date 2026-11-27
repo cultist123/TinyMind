@@ -96,6 +96,9 @@ def calculate_rewards(prompts, responses, reward_model, reward_tokenizer):
     if args.reasoning == 1:
         rewards = reasoning_model_reward(rewards)
     # ==========Reward模型评分部分==========
+    # --reward_model_path none 时只用上面的格式规则奖励(省显存, 也方便在Mac上调试)
+    if reward_model is None:
+        return rewards
     with torch.no_grad():
         reward_model_scores = []
         for prompt, response in zip(prompts, responses):
@@ -161,8 +164,8 @@ def ppo_train_epoch(
             truncation=True,
             max_length=args.max_seq_len,
         ).to(args.device)
-        # 计算每个prompt的长度（用于后续处理）
-        prompt_lengths = enc.attention_mask.sum(dim=1)
+        # 左侧padding后, 所有prompt都右对齐到同一长度P, 回答从位置P开始
+        prompt_len = enc.input_ids.shape[1]
 
         with torch.no_grad():
             model_for_gen = (
@@ -183,7 +186,7 @@ def ppo_train_epoch(
 
         # 解码生成的响应
         responses_text = [
-            tokenizer.decode(gen_out[i, prompt_lengths[i] :], skip_special_tokens=True)
+            tokenizer.decode(gen_out[i, prompt_len:], skip_special_tokens=True)
             for i in range(len(prompts))
         ]
 
@@ -218,9 +221,11 @@ def ppo_train_epoch(
         )  # [B, L-1]
         seq_len = gen_out.size(1) - 1
         # 只关心response部分的概率，所以要把prompts部分的mask掉
-        resp_mask = torch.arange(seq_len, device=gen_out.device).unsqueeze(
-            0
-        ) >= prompt_lengths.unsqueeze(1)
+        # labels[t] = gen_out[t+1], 回答的第一个token在gen_out[P], 对应labels下标P-1
+        # ！修正：原来用每条prompt的非pad长度, 左侧padding时会把部分prompt算进回答
+        resp_mask = (
+            torch.arange(seq_len, device=gen_out.device).unsqueeze(0) >= prompt_len - 1
+        )
 
         final_mask = resp_mask & (~labels.eq(tokenizer.pad_token_id))
         # 把所有response部分的log概率加起来，得到每条序列的总log概率
@@ -401,7 +406,9 @@ if __name__ == "__main__":
     parser.add_argument(
         "--device",
         type=str,
-        default="cuda:0" if torch.cuda.is_available() else "cpu",
+        default="cuda:0"
+        if torch.cuda.is_available()
+        else ("mps" if torch.backends.mps.is_available() else "cpu"),
         help="训练设备",
     )
     parser.add_argument("--dtype", type=str, default="bfloat16", help="混合精度类型")
@@ -417,10 +424,10 @@ if __name__ == "__main__":
 
     # ========== 模型架构参数 ==========
     parser.add_argument("--hidden_size", default=512, type=int, help="隐藏层维度")
-    parser.add_argument("--num_hidden_layers", default=8, type=int, help="隐藏层数量")
+    parser.add_argument("--num_hidden_layers", default=9, type=int, help="隐藏层数量")
     parser.add_argument(
         "--use_moe",
-        default=0,
+        default=1,
         type=int,
         choices=[0, 1],
         help="是否使用MoE架构（0=否，1=是）",
@@ -434,7 +441,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--data_path",
         type=str,
-        default="../dataset/rlaif-mini.jsonl",
+        default="../dataset/rlaif.jsonl",
         help="RLAIF数据路径",
     )
 
@@ -465,7 +472,7 @@ if __name__ == "__main__":
         "--reward_model_path",
         type=str,
         default="../../internlm2-1_8b-reward",
-        help="Reward模型路径",
+        help="Reward模型路径（none=不用奖励模型，只用格式规则奖励）",
     )
 
     parser.add_argument(
@@ -547,13 +554,16 @@ if __name__ == "__main__":
     critic_model = critic_model.to(args.device)
 
     # 📚 Reward模型（奖励函数）
-    reward_model = AutoModel.from_pretrained(
-        args.reward_model_path, torch_dtype=torch.float16, trust_remote_code=True
-    )
-    reward_model = reward_model.to(args.device).eval().requires_grad_(False)
-    reward_tokenizer = AutoTokenizer.from_pretrained(
-        args.reward_model_path, trust_remote_code=True
-    )
+    if args.reward_model_path.lower() == "none":
+        reward_model, reward_tokenizer = None, None
+    else:
+        reward_model = AutoModel.from_pretrained(
+            args.reward_model_path, torch_dtype=torch.float16, trust_remote_code=True
+        )
+        reward_model = reward_model.to(args.device).eval().requires_grad_(False)
+        reward_tokenizer = AutoTokenizer.from_pretrained(
+            args.reward_model_path, trust_remote_code=True
+        )
 
     # 📚 数据和优化器
     train_ds = RLAIFDataset(

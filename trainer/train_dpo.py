@@ -234,13 +234,13 @@ if __name__ == "__main__":
 
     # ========== 模型架构参数 ==========
     parser.add_argument("--hidden_size", default=512, type=int, help="隐藏层维度")
-    parser.add_argument("--num_hidden_layers", default=8, type=int, help="隐藏层数量")
+    parser.add_argument("--num_hidden_layers", default=9, type=int, help="隐藏层数量")
     parser.add_argument(
         "--max_seq_len", default=1024, type=int, help="训练的最大截断长度"
     )
     parser.add_argument(
         "--use_moe",
-        default=0,
+        default=1,
         type=int,
         choices=[0, 1],
         help="是否使用MoE架构（0=否，1=是）",

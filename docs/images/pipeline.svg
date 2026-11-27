@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 440" width="940" height="440" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC',sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#59636e"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="940" height="440" rx="12" fill="#ffffff" stroke="#d0d7de"/>
+  <text x="20" y="34" font-size="16" font-weight="600" fill="#1f2328">训练流程：每一步的输入数据与输出权重</text>
+
+  <g font-size="14" text-anchor="middle">
+    <!-- 词表 -->
+    <rect x="20" y="160" width="160" height="84" rx="8" fill="#f6f8fa" stroke="#8c959f"/>
+    <text x="100" y="186" font-weight="600" fill="#1f2328">BPE 词表</text>
+    <text x="100" y="207" font-size="11" fill="#59636e">预训练语料</text>
+    <text x="100" y="229" font-size="11" font-family="Menlo,Consolas,monospace" fill="#1f2328">tokenizer.json</text>
+
+    <!-- 预训练 -->
+    <rect x="200" y="160" width="160" height="84" rx="8" fill="#dafbe1" stroke="#1a7f37"/>
+    <text x="280" y="186" font-weight="600" fill="#116329">预训练</text>
+    <text x="280" y="207" font-size="11" fill="#59636e">pretrain_t2t_mini</text>
+    <text x="280" y="229" font-size="11" font-family="Menlo,Consolas,monospace" fill="#116329">pretrain_512_moe</text>
+
+    <!-- SFT -->
+    <rect x="380" y="160" width="160" height="84" rx="8" fill="#dafbe1" stroke="#1a7f37"/>
+    <text x="460" y="186" font-weight="600" fill="#116329">全量 SFT</text>
+    <text x="460" y="207" font-size="11" fill="#59636e">sft_t2t_mini</text>
+    <text x="460" y="229" font-size="11" font-family="Menlo,Consolas,monospace" fill="#116329">full_sft_512_moe</text>
+
+    <!-- LoRA -->
+    <rect x="580" y="50" width="160" height="84" rx="8" fill="#ddf4ff" stroke="#0969da"/>
+    <text x="660" y="76" font-weight="600" fill="#0550ae">LoRA 医疗微调</text>
+    <text x="660" y="97" font-size="11" fill="#59636e">lora_medical</text>
+    <text x="660" y="119" font-size="11" font-family="Menlo,Consolas,monospace" fill="#0550ae">lora_medical_512</text>
+
+    <!-- DPO -->
+    <rect x="580" y="160" width="160" height="84" rx="8" fill="#ddf4ff" stroke="#0969da"/>
+    <text x="660" y="186" font-weight="600" fill="#0550ae">DPO 偏好对齐</text>
+    <text x="660" y="207" font-size="11" fill="#59636e">dpo（chosen / rejected）</text>
+    <text x="660" y="229" font-size="11" font-family="Menlo,Consolas,monospace" fill="#0550ae">dpo_512_moe</text>
+
+    <!-- 蒸馏 -->
+    <rect x="580" y="270" width="160" height="84" rx="8" fill="#fff1e5" stroke="#bc4c00"/>
+    <text x="660" y="296" font-weight="600" fill="#953800">黑盒推理蒸馏</text>
+    <text x="660" y="317" font-size="11" fill="#59636e">大模型的思考过程</text>
+    <text x="660" y="339" font-size="11" font-family="Menlo,Consolas,monospace" fill="#953800">reason_512_moe</text>
+
+    <!-- PPO -->
+    <rect x="770" y="230" width="150" height="84" rx="8" fill="#fbefff" stroke="#8250df"/>
+    <text x="845" y="256" font-weight="600" fill="#6639ba">PPO</text>
+    <text x="845" y="277" font-size="11" fill="#59636e">Actor + Critic + 奖励</text>
+    <text x="845" y="299" font-size="11" font-family="Menlo,Consolas,monospace" fill="#6639ba">ppo_actor_512_moe</text>
+
+    <!-- GRPO -->
+    <rect x="770" y="330" width="150" height="84" rx="8" fill="#fbefff" stroke="#8250df"/>
+    <text x="845" y="356" font-weight="600" fill="#6639ba">GRPO</text>
+    <text x="845" y="377" font-size="11" fill="#59636e">组内比较，无 Critic</text>
+    <text x="845" y="399" font-size="11" font-family="Menlo,Consolas,monospace" fill="#6639ba">grpo_512_moe</text>
+  </g>
+
+  <g stroke="#59636e" stroke-width="1.5" fill="none" marker-end="url(#a)">
+    <line x1="180" y1="202" x2="198" y2="202"/>
+    <line x1="360" y1="202" x2="378" y2="202"/>
+    <path d="M540,202 H560 V92 H578"/>
+    <line x1="540" y1="202" x2="578" y2="202"/>
+    <path d="M560,202 V312 H578"/>
+    <path d="M740,312 H755 V272 H768"/>
+    <path d="M755,312 V372 H768"/>
+  </g>
+
+  <!-- 图例 -->
+  <g font-size="12" fill="#59636e">
+    <text x="20" y="300">每个方框三行：</text>
+    <text x="20" y="322">阶段名称</text>
+    <text x="20" y="342">训练数据</text>
+    <text x="20" y="362" font-family="Menlo,Consolas,monospace">输出权重（out/*.pth）</text>
+    <text x="20" y="400">PPO / GRPO 加 --reasoning 0 时</text>
+    <text x="20" y="420">直接从 full_sft 起步</text>
+  </g>
+  <text x="560" y="420" font-size="11" fill="#59636e">LoRA 只保存适配器参数，文件名不带 _moe</text>
+</svg>

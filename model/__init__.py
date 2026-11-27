@@ -14,7 +14,7 @@ class TinyMindConfig(PretrainedConfig):
         intermediate_size: int = None,
         max_position_embeddings: int = 32768,
         num_attention_heads: int = 8,
-        num_hidden_layers: int = 8,
+        num_hidden_layers: int = 9,
         num_key_value_heads: int = 2,
         vocab_size: int = 6400,
         rms_norm_eps: float = 1e-05,
@@ -22,7 +22,7 @@ class TinyMindConfig(PretrainedConfig):
         inference_rope_scaling: bool = False,
         flash_attention: bool = True,
         ############ MoE ############
-        use_moe: bool = False,
+        use_moe: bool = True,
         num_experts_per_tok: int = 2,
         n_routed_experts: int = 4,
         n_shared_experts: int = 1,

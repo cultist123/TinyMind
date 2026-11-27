@@ -170,8 +170,11 @@ class SFTDataset(Dataset):
         input_ids += [self.tokenizer.pad_token_id] *(self.max_length - len(input_ids))
         #生成标签,只让assitant参与loss计算
         labels = self.generate_labels(input_ids)
+        input_ids = torch.tensor(input_ids, dtype=torch.long)
+        #attention_mask:非PAD位置为1,让注意力层忽略PAD
+        attention_mask = (input_ids != self.tokenizer.pad_token_id).long()
 
-        return torch.tensor(input_ids, dtype=torch.long), torch.tensor(labels, dtype=torch.long)
+        return input_ids, torch.tensor(labels, dtype=torch.long), attention_mask
 
 
 
@@ -305,3 +308,72 @@ class DPODataset(Dataset):
             else:
                 i += 1
         return loss_mask
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 4. ReasonDataset —— 黑盒蒸馏(推理)数据集
+# ──────────────────────────────────────────────────────────────────────────────
+# "黑盒"指只拿得到大模型(老师)的输出文本, 拿不到它的 logits/参数。
+# SFT 数据里的 reasoning_content 就是大模型写出的思考过程, 普通 SFT 的对话模板会把它丢掉;
+# 这里把每条 assistant 回答改写成
+#   <think>\n{思考过程}\n</think>\n<answer>\n{最终回答}\n</answer>
+# 让小模型学会"先想再答"。这个格式和 PPO/GRPO 里的格式奖励正则完全一致。
+# 其余逻辑(只对回答算 loss、padding、attention_mask)直接复用 SFTDataset。
+# ──────────────────────────────────────────────────────────────────────────────
+class ReasonDataset(SFTDataset):
+    @staticmethod
+    def to_reason_format(conversations):
+        out = []
+        for m in conversations:
+            m = dict(m)
+            if m.get("role") == "assistant":
+                think = (m.get("reasoning_content") or "").strip()
+                answer = (m.get("content") or "").strip()
+                m["content"] = f"<think>\n{think}\n</think>\n<answer>\n{answer}\n</answer>"
+            out.append(m)
+        return out
+
+    def __getitem__(self, idx):
+        sample = self.samples[idx]
+        conversations = pre_processing_chat(self.to_reason_format(sample["conversations"]))
+        prompt = self.create_input_ids(conversations)
+        input_ids = self.tokenizer(prompt).input_ids[: self.max_length]
+        input_ids += [self.tokenizer.pad_token_id] * (self.max_length - len(input_ids))
+        labels = self.generate_labels(input_ids)
+        input_ids = torch.tensor(input_ids, dtype=torch.long)
+        attention_mask = (input_ids != self.tokenizer.pad_token_id).long()
+        return input_ids, torch.tensor(labels, dtype=torch.long), attention_mask
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 5. RLAIFDataset —— PPO / GRPO 用的数据集
+# ──────────────────────────────────────────────────────────────────────────────
+# 强化学习阶段没有标准答案让模型模仿: 只给问题(prompt), 回答由模型现场生成, 再由奖励打分。
+# 所以这里只需要把对话里最后一条 assistant 之前的内容渲染成 prompt,
+# 并在末尾加上 "<|im_start|>assistant\n"(add_generation_prompt=True), 让模型接着往下写。
+# 数据格式和 SFT 一样: {"conversations": [{"role": "user", "content": ...}, {"role": "assistant", "content": ...}]}
+# 所以 rlaif.jsonl 和 sft_t2t_mini.jsonl 都能直接用(最后一条 assistant 会被去掉, 作为参考答案返回)。
+# ──────────────────────────────────────────────────────────────────────────────
+class RLAIFDataset(Dataset):
+    def __init__(self, jsonl_path, tokenizer, max_length=1024):
+        super().__init__()
+        self.tokenizer = tokenizer
+        self.max_length = max_length
+        self.samples = load_dataset("json", data_files=jsonl_path, split="train")
+
+    def __len__(self):
+        return len(self.samples)
+
+    def __getitem__(self, index):
+        conversations = [
+            {"role": m["role"], "content": m.get("content") or ""}
+            for m in self.samples[index]["conversations"]
+        ]
+        answer = ""
+        if conversations and conversations[-1]["role"] == "assistant":
+            answer = conversations[-1]["content"]
+            conversations = conversations[:-1]
+        prompt = self.tokenizer.apply_chat_template(
+            conversations, tokenize=False, add_generation_prompt=True
+        )
+        return {"prompt": prompt, "answer": answer}

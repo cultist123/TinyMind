@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 540" width="820" height="540" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC',sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#59636e"/>
+    </marker>
+    <marker id="ao" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#bc4c00"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="820" height="540" rx="12" fill="#ffffff" stroke="#d0d7de"/>
+
+  <text x="30" y="40" font-size="16" font-weight="600" fill="#1f2328">MoE 前馈层：一个 token 的计算过程</text>
+
+  <!-- 输入 -->
+  <rect x="290" y="62" width="220" height="44" rx="8" fill="#f6f8fa" stroke="#8c959f"/>
+  <text x="400" y="89" font-size="14" text-anchor="middle" fill="#1f2328">token 的隐藏向量 h（512 维）</text>
+
+  <!-- Router -->
+  <rect x="250" y="136" width="300" height="58" rx="8" fill="#fff1e5" stroke="#bc4c00"/>
+  <text x="400" y="160" font-size="14" font-weight="600" text-anchor="middle" fill="#953800">路由器 MoEGate</text>
+  <text x="400" y="181" font-size="12" text-anchor="middle" fill="#953800">打分 softmax(W·h)，选最高的 2 个并归一化</text>
+
+  <!-- 路由专家 -->
+  <g font-size="14" text-anchor="middle">
+    <rect x="40" y="250" width="120" height="60" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+    <text x="100" y="277" fill="#8c959f">专家 1</text>
+    <text x="100" y="297" font-size="11" fill="#8c959f">p=0.08，不计算</text>
+
+    <rect x="180" y="250" width="120" height="60" rx="8" fill="#fff1e5" stroke="#bc4c00" stroke-width="2"/>
+    <text x="240" y="277" fill="#953800" font-weight="600">专家 2</text>
+    <text x="240" y="297" font-size="11" fill="#953800">p=0.51 → g=0.63</text>
+
+    <rect x="320" y="250" width="120" height="60" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+    <text x="380" y="277" fill="#8c959f">专家 3</text>
+    <text x="380" y="297" font-size="11" fill="#8c959f">p=0.11，不计算</text>
+
+    <rect x="460" y="250" width="120" height="60" rx="8" fill="#fff1e5" stroke="#bc4c00" stroke-width="2"/>
+    <text x="520" y="277" fill="#953800" font-weight="600">专家 4</text>
+    <text x="520" y="297" font-size="11" fill="#953800">p=0.30 → g=0.37</text>
+
+    <!-- 共享专家 -->
+    <rect x="630" y="250" width="150" height="60" rx="8" fill="#ddf4ff" stroke="#0969da" stroke-width="2"/>
+    <text x="705" y="277" fill="#0550ae" font-weight="600">共享专家</text>
+    <text x="705" y="297" font-size="11" fill="#0550ae">每个 token 都经过</text>
+  </g>
+  <text x="490" y="496" font-size="12" text-anchor="middle" fill="#59636e">4 个路由专家和共享专家都是 SwiGLU（512 → 1408 → 512）</text>
+
+  <!-- 箭头：输入→路由器、路由器→选中专家、输入→共享专家 -->
+  <g stroke="#59636e" stroke-width="1.5" fill="none" marker-end="url(#a)">
+    <line x1="400" y1="106" x2="400" y2="134"/>
+    <path d="M510,84 H705 V248"/>
+  </g>
+  <g stroke="#bc4c00" stroke-width="1.8" fill="none" marker-end="url(#ao)">
+    <path d="M330,194 L250,248"/>
+    <path d="M470,194 L510,248"/>
+  </g>
+  <g stroke="#d0d7de" stroke-width="1.2" fill="none" stroke-dasharray="4 4">
+    <path d="M300,194 L110,248"/>
+    <path d="M400,194 L385,248"/>
+  </g>
+
+  <!-- 加权求和 -->
+  <circle cx="400" cy="380" r="22" fill="#ffffff" stroke="#59636e" stroke-width="1.5"/>
+  <text x="400" y="387" font-size="18" text-anchor="middle" fill="#1f2328">Σ</text>
+  <g stroke="#59636e" stroke-width="1.5" fill="none" marker-end="url(#a)">
+    <path d="M240,310 L382,368"/>
+    <path d="M520,310 L418,368"/>
+    <path d="M705,310 V380 H424"/>
+    <line x1="400" y1="402" x2="400" y2="428"/>
+  </g>
+  <text x="248" y="362" font-size="12" fill="#953800">× 0.63</text>
+  <text x="492" y="364" font-size="12" fill="#953800">× 0.37</text>
+  <text x="560" y="398" font-size="12" fill="#0550ae">× 1</text>
+
+  <rect x="220" y="430" width="360" height="40" rx="8" fill="#f6f8fa" stroke="#8c959f"/>
+  <text x="400" y="455" font-size="13" text-anchor="middle" fill="#1f2328">输出 = 0.63·E₂(h) + 0.37·E₄(h) + 共享(h)</text>
+
+  <!-- 辅助损失 -->
+  <rect x="30" y="360" width="170" height="160" rx="8" fill="#fff8f2" stroke="#ffd8b5"/>
+  <text x="44" y="384" font-size="13" font-weight="600" fill="#953800">负载均衡损失</text>
+  <g font-size="12" fill="#1f2328">
+    <text x="44" y="408">aux = α · Σ fᵢ · Pᵢ</text>
+    <text x="44" y="432">fᵢ：专家 i 实际分到</text>
+    <text x="44" y="450">　　的 token 比例</text>
+    <text x="44" y="472">Pᵢ：路由器给专家 i</text>
+    <text x="44" y="490">　　的平均概率</text>
+    <text x="44" y="510" fill="#59636e">默认 α = 0.01</text>
+  </g>
+
+  <text x="490" y="518" font-size="12" text-anchor="middle" fill="#8c959f">图中概率为示例数字</text>
+</svg>
